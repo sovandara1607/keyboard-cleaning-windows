@@ -1,0 +1,118 @@
+name: Release Windows App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release (x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          $version = $tag.TrimStart("v")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend & Rust workspace
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build Windows installers (MSI + NSIS + Portable EXE)
+        run: pnpm tauri build
+
+      - name: Stage release assets and SHA256 checksums
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          Copy-Item "target/release/cleanboard.exe" "release-assets/CleanBoard_${ver}_x64-portable.exe"
+          Copy-Item "target/release/bundle/msi/*.msi" "release-assets/"
+          Copy-Item "target/release/bundle/nsis/*-setup.exe" "release-assets/"
+
+          $hashes = Get-ChildItem "release-assets" -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashes | Out-File -Encoding ascii "release-assets/SHA256SUMS.txt"
+          Get-ChildItem "release-assets"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: CleanBoard ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/*
+          body: |
+            ## CleanBoard ${{ steps.meta.outputs.tag }} (Windows 10 / 11 x64)
+
+            Safe, 100% offline Windows utility for temporarily locking keyboard, mouse/touchpad, and touchscreen input while cleaning your device.
+
+            ### Downloads
+            - **Installer (Recommended):** `CleanBoard_*_x64-setup.exe` (NSIS) or `CleanBoard_*_x64_en-US.msi` (MSI)
+            - **Portable (No Install):** `CleanBoard_*_x64-portable.exe`
+            - **Checksums:** `SHA256SUMS.txt`
+
+            ### Highlights
+            - Native Windows 11 Fluent UI (follows Windows Light & Dark mode automatically)
+            - **Keyboard only**, **Keyboard + pointer**, and **Screen clean (blackout)** modes
+            - Safe user-mode Win32 hooks (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) — never requires kernel drivers and automatically restores input if closed
+            - Unlock safely via **Hold `Esc` (3s)**, **`Ctrl + Alt + U`**, mouse button (in keyboard-only mode), or the **Auto-unlock failsafe timer**
+            - System tray integration + global shortcut (`Ctrl + Alt + K`) + multi-monitor overlays
+            - 100% offline, zero telemetry, zero keystroke logging
+
+            > **Note on Windows SmartScreen:** This open-source release is currently unsigned. On first launch, Windows SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway** (you can verify integrity via `SHA256SUMS.txt` or inspect the full source code).

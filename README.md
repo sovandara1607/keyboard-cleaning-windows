@@ -2,6 +2,16 @@
 
 A lightweight, 100% offline Windows 10/11 utility for safely locking keyboard, mouse/touchpad, and touchscreen input while cleaning your device.
 
+## Download for Windows (x64)
+
+Download the latest installer (`.exe` / `.msi`) or portable executable directly from **[GitHub Releases](https://github.com/sovandara1607/keyboard-cleaning-windows/releases/latest)**:
+- **`CleanBoard_*_x64-setup.exe`** — Standard Windows installer (recommended)
+- **`CleanBoard_*_x64_en-US.msi`** — Windows MSI package
+- **`CleanBoard_*_x64-portable.exe`** — Single-file portable app (no installation required)
+- **`SHA256SUMS.txt`** — SHA-256 checksums for every file
+
+> **SmartScreen note:** Releases are currently unsigned open-source builds. If Windows SmartScreen warns on first launch, click **More info → Run anyway** (or verify against `SHA256SUMS.txt`).
+
 ## Features
 
 - **Selective Lock Modes:**

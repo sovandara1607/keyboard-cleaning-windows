@@ -8,6 +8,7 @@ import {
   unlock,
 } from "../tauri-bridge";
 import { DEFAULT_SNAPSHOT, type LockSnapshot } from "../types";
+import { LockIcon } from "./Icons";
 import { WipeRippleCanvas } from "./WipeRippleCanvas";
 
 function mapBrowserKeyToVk(e: KeyboardEvent): number {
@@ -60,7 +61,8 @@ export function CleaningOverlay() {
     const handleKey = (isDown: boolean) => (e: KeyboardEvent) => {
       e.preventDefault();
       const vk = mapBrowserKeyToVk(e);
-      const scanSeed = e.code.split("").reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7) >>> 0;
+      const scanSeed =
+        e.code.split("").reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7) >>> 0;
       void simulateKeyEvent(vk, scanSeed, isDown);
     };
 
@@ -76,14 +78,12 @@ export function CleaningOverlay() {
 
   const blocksPointer =
     snapshot.mode === "keyboardAndPointer" || snapshot.mode === "screenClean";
-  const ringRadius = 46;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const dashOffset = ringCircumference * (1 - snapshot.unlockProgress);
   const holdSecs = (snapshot.escHoldMs / 1000).toFixed(0);
+  const progressPct = Math.round(snapshot.unlockProgress * 100);
 
   return (
     <div
-      className={`overlay-root ${snapshot.dustCheck ? "dust-check" : ""} ${
+      className={`overlay-scrim ${snapshot.dustCheck ? "dust-check" : ""} ${
         dimHud ? "dim-hud" : ""
       }`}
     >
@@ -94,113 +94,112 @@ export function CleaningOverlay() {
       />
 
       {!isPrimary ? (
-        <div className="secondary-pill">
-          Cleaning Mode Active — Controls on primary display
+        <div className="win-secondary-banner">
+          Cleaning mode active — controls on primary display
         </div>
       ) : (
-        <section className="overlay-card" aria-live="polite">
-          <div className="status-pill">
-            <span className="status-dot" aria-hidden="true" />
-            {snapshot.phase === "arming"
-              ? "Arming Lock..."
-              : snapshot.dustCheck
-                ? "Dust Check Mode"
-                : "Cleaning Mode Active"}
-          </div>
-
-          <h1 className="overlay-title">
-            {blocksPointer ? "Keyboard & Pointer Locked" : "Keyboard Locked"}
-          </h1>
-
-          <p className="overlay-subtitle">
-            {blocksPointer
-              ? `Hold Esc for ${holdSecs} seconds (or press Ctrl + Alt + U) to unlock.`
-              : "Wipe freely — your mouse stays active so you can click Unlock when done."}
-          </p>
-
-          {blocksPointer ? (
-            <div className="esc-ring-wrap" aria-label="Hold Esc progress">
-              <svg className="esc-ring-svg" width="112" height="112" viewBox="0 0 112 112">
-                <circle
-                  cx="56"
-                  cy="56"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="rgba(255,255,255,0.12)"
-                  strokeWidth="6"
-                />
-                <circle
-                  cx="56"
-                  cy="56"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="#38bdf8"
-                  strokeWidth="6"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={dashOffset}
-                />
-              </svg>
-              <div className={`esc-keycap ${snapshot.unlockProgress > 0 ? "holding" : ""}`}>
-                Esc
-              </div>
+        <section
+          className="win-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cleanboard-overlay-title"
+        >
+          <div className="win-dialog-body">
+            <div className="win-dialog-header">
+              <LockIcon size={18} />
+              <h1 id="cleanboard-overlay-title" className="win-dialog-title">
+                {snapshot.phase === "arming"
+                  ? "Arming cleaning lock…"
+                  : blocksPointer
+                    ? "Keyboard and pointer locked"
+                    : "Keyboard locked"}
+              </h1>
             </div>
-          ) : (
-            <button
-              type="button"
-              className="primary-btn danger"
-              onClick={() => void unlock("mouseButton")}
-            >
-              Unlock Keyboard
-            </button>
-          )}
 
-          <div className="meta-strip">
-            <span className="meta-chip">
-              {snapshot.swallowedCount}{" "}
-              {snapshot.swallowedCount === 1 ? "wipe blocked" : "wipes blocked"}
-            </span>
-            {snapshot.remainingSecs !== null && (
-              <span className="meta-chip">
-                Auto-unlock in {formatCountdown(snapshot.remainingSecs)}
-              </span>
+            <p className="win-dialog-desc">
+              {blocksPointer
+                ? "You can wipe keys, touchpad, and screen freely. Use either shortcut below when finished."
+                : "You can wipe your keyboard freely. Your mouse remains active to unlock anytime."}
+            </p>
+
+            {blocksPointer && (
+              <div className="win-hold-block">
+                <div className="win-hold-row">
+                  <span className="win-hold-keys">
+                    Hold <kbd className="win-kbd">Esc</kbd> for {holdSecs}s
+                  </span>
+                  <span className="win-hold-keys">
+                    or <kbd className="win-kbd">Ctrl</kbd>+<kbd className="win-kbd">Alt</kbd>+
+                    <kbd className="win-kbd">U</kbd>
+                  </span>
+                </div>
+                <div
+                  className="win-progress-track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPct}
+                  aria-label="Esc hold unlock progress"
+                >
+                  <div
+                    className="win-progress-fill"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              </div>
             )}
+
+            <div className="win-dialog-meta">
+              <span>
+                {snapshot.swallowedCount}{" "}
+                {snapshot.swallowedCount === 1 ? "input blocked" : "inputs blocked"}
+              </span>
+              {snapshot.remainingSecs !== null && (
+                <span>Auto-unlocks in {formatCountdown(snapshot.remainingSecs)}</span>
+              )}
+            </div>
+
+            <p className="win-dialog-note">
+              Windows reserves Ctrl+Alt+Del and Win+L. Closing CleanBoard restores input immediately.
+            </p>
           </div>
 
           {!blocksPointer && (
-            <div className="overlay-actions">
+            <div className="win-dialog-footer">
               <button
                 type="button"
-                className="secondary-btn"
+                className="win-btn"
                 onClick={() => void toggleDustCheck(!snapshot.dustCheck)}
               >
-                {snapshot.dustCheck ? "Exit Dust Check" : "Dark Screen (Dust Check)"}
+                {snapshot.dustCheck ? "Exit blackout" : "Blackout screen"}
               </button>
               {snapshot.dustCheck && (
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="win-btn"
                   onClick={() => setDimHud((v) => !v)}
                 >
-                  {dimHud ? "Brighten Card" : "Dim Card"}
+                  {dimHud ? "Brighten" : "Dim"}
                 </button>
               )}
               {snapshot.remainingSecs !== null && (
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="win-btn"
                   onClick={() => void extendTimer(30)}
                 >
-                  +30s Timer
+                  +30s
                 </button>
               )}
+              <button
+                type="button"
+                className="win-btn win-btn-accent"
+                onClick={() => void unlock("mouseButton")}
+              >
+                Unlock keyboard
+              </button>
             </div>
           )}
-
-          <p className="footer-note">
-            Windows reserves Ctrl+Alt+Del and Win+L. Closing or crashing CleanBoard restores input
-            automatically.
-          </p>
         </section>
       )}
     </div>

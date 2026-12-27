@@ -74,12 +74,12 @@ export function WipeRippleCanvas({ enabled, dustCheck, lastWipe }: WipeRippleCan
         const t = (now - r.createdAt) / durationMs;
         const eased = 1 - Math.pow(1 - t, 3);
         const radius = 16 + eased * r.maxRadius;
-        const alpha = (1 - t) * (dustCheck ? 0.22 : 0.36);
+        const alpha = (1 - t) * (dustCheck ? 0.18 : 0.28);
 
         ctx.beginPath();
         ctx.arc(r.x * window.innerWidth, r.y * window.innerHeight, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(96, 205, 255, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 1.5;
         ctx.stroke();
       }
 

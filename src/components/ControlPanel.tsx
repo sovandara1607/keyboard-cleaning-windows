@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   getConfig,
   getSnapshot,
@@ -14,31 +14,49 @@ import {
   type LockMode,
   type LockSnapshot,
 } from "../types";
+import {
+  ClockIcon,
+  InfoIcon,
+  KeyboardIcon,
+  LaptopInputIcon,
+  LockIcon,
+  RippleIcon,
+  ScreenCleanIcon,
+  ShieldLockIcon,
+} from "./Icons";
 
-const MODE_OPTIONS: Array<{ id: LockMode; title: string; desc: string }> = [
+const MODE_OPTIONS: Array<{
+  id: LockMode;
+  title: string;
+  desc: string;
+  icon: ReactNode;
+}> = [
   {
     id: "keyboardOnly",
-    title: "Keyboard Only",
-    desc: "Blocks all typing. Mouse stays free so you can click Unlock anytime.",
+    title: "Keyboard only",
+    desc: "Block keystrokes. Mouse stays active to click Unlock.",
+    icon: <KeyboardIcon className="win-card-icon" />,
   },
   {
     id: "keyboardAndPointer",
-    title: "Keyboard + Mouse / Touchpad",
-    desc: "Full laptop wipe mode. Hold Esc for 3s (or Ctrl+Alt+U) to unlock.",
+    title: "Keyboard and pointer",
+    desc: "Block keyboard, mouse, and touchpad. Hold Esc (3s) or Ctrl+Alt+U.",
+    icon: <LaptopInputIcon className="win-card-icon" />,
   },
   {
     id: "screenClean",
-    title: "Screen Clean (Dust Check)",
-    desc: "Locks all input and turns every display matte black to reveal dust & smudges.",
+    title: "Screen clean (blackout)",
+    desc: "Block all input and black out displays to inspect dust and smudges.",
+    icon: <ScreenCleanIcon className="win-card-icon" />,
   },
 ];
 
-const TIMER_PRESETS: Array<{ label: string; secs: number | null }> = [
-  { label: "30s", secs: 30 },
-  { label: "1m", secs: 60 },
-  { label: "2m", secs: 120 },
-  { label: "5m", secs: 300 },
-  { label: "Off", secs: null },
+const TIMER_OPTIONS: Array<{ label: string; value: string; secs: number | null }> = [
+  { label: "30 seconds", value: "30", secs: 30 },
+  { label: "1 minute", value: "60", secs: 60 },
+  { label: "2 minutes", value: "120", secs: 120 },
+  { label: "5 minutes", value: "300", secs: 300 },
+  { label: "Off", value: "off", secs: null },
 ];
 
 export function ControlPanel() {
@@ -90,27 +108,47 @@ export function ControlPanel() {
   };
 
   const isLocked = snapshot.phase !== "idle";
+  const timerValue = config.autoUnlockSecs === null ? "off" : String(config.autoUnlockSecs);
 
   return (
-    <main className="panel">
-      <header className="panel-header">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            C
-          </div>
-          <div>
-            <div className="brand-title">CleanBoard</div>
-            <div className="brand-subtitle">Offline keyboard &amp; screen lock</div>
-          </div>
-        </div>
-        <span className="kbd-badge" title="Global shortcut to enter Cleaning Mode">
-          Ctrl + Alt + K
+    <main className="win-shell">
+      <header className="win-page-header">
+        <h1 className="win-page-title">CleanBoard</h1>
+        <span className="win-shortcut-hint" title="Global shortcut to lock immediately">
+          <kbd className="win-kbd">Ctrl</kbd>+<kbd className="win-kbd">Alt</kbd>+
+          <kbd className="win-kbd">K</kbd>
         </span>
       </header>
 
-      <section>
-        <div className="section-label">Lock Mode</div>
-        <div className="mode-list" role="radiogroup" aria-label="Cleaning lock mode">
+      <section className="win-card" aria-label="Cleaning mode status">
+        <div className="win-card-leading">
+          <ShieldLockIcon className="win-card-icon" />
+          <div className="win-card-copy">
+            <span className="win-card-title strong">Cleaning mode</span>
+            <span className="win-card-desc">
+              {isLocked ? (
+                <span className="win-status-active">
+                  Active · {snapshot.swallowedCount} blocked
+                </span>
+              ) : (
+                "Ready to lock input safely"
+              )}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          className={isLocked ? "win-btn" : "win-btn win-btn-accent"}
+          onClick={() => void handlePrimaryAction()}
+        >
+          <LockIcon size={14} />
+          {isLocked ? "Unlock" : "Start cleaning"}
+        </button>
+      </section>
+
+      <section className="win-group">
+        <h2 className="win-group-title">Input scope</h2>
+        <div className="win-group" role="radiogroup" aria-label="Input lock scope">
           {MODE_OPTIONS.map((opt) => {
             const selected = config.mode === opt.id;
             return (
@@ -119,84 +157,117 @@ export function ControlPanel() {
                 type="button"
                 role="radio"
                 aria-checked={selected}
-                className={`mode-card ${selected ? "selected" : ""}`}
+                className="win-card win-radio-card"
                 onClick={() => void applyConfig({ ...config, mode: opt.id })}
               >
-                <div>
-                  <div className="mode-card-title">{opt.title}</div>
-                  <div className="mode-card-desc">{opt.desc}</div>
+                <div className="win-card-leading">
+                  {opt.icon}
+                  <div className="win-card-copy">
+                    <span className="win-card-title">{opt.title}</span>
+                    <span className="win-card-desc">{opt.desc}</span>
+                  </div>
                 </div>
-                <span className="mode-radio" aria-hidden="true" />
+                <span className="win-radio" aria-hidden="true" />
               </button>
             );
           })}
         </div>
       </section>
 
-      <section>
-        <div className="section-label">Auto-Unlock Failsafe Timer</div>
-        <div className="timer-row">
-          {TIMER_PRESETS.map((preset) => {
-            const active = config.autoUnlockSecs === preset.secs;
-            return (
-              <button
-                key={preset.label}
-                type="button"
-                className={`pill-btn ${active ? "active" : ""}`}
-                onClick={() =>
-                  void applyConfig({ ...config, autoUnlockSecs: preset.secs })
-                }
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      <section className="win-group">
+        <h2 className="win-group-title">Safety &amp; feedback</h2>
 
-      <section className="toggle-row">
-        <div>
-          <div className="toggle-title">Wipe Ripple Feedback</div>
-          <div className="toggle-desc">
-            Anonymous visual ripples when stray wipes are blocked
+        <div className="win-card">
+          <div className="win-card-leading">
+            <ClockIcon className="win-card-icon" />
+            <div className="win-card-copy">
+              <label htmlFor="auto-unlock-select" className="win-card-title">
+                Auto-unlock timer
+              </label>
+              <span className="win-card-desc">Restore input automatically as a failsafe</span>
+            </div>
+          </div>
+          <div className="win-select-wrap">
+            <select
+              id="auto-unlock-select"
+              className="win-select"
+              value={timerValue}
+              onChange={(e) => {
+                const match = TIMER_OPTIONS.find((t) => t.value === e.target.value);
+                void applyConfig({
+                  ...config,
+                  autoUnlockSecs: match ? match.secs : null,
+                });
+              }}
+            >
+              {TIMER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <svg
+              className="win-select-chevron"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M2.5 4.25L6 7.75L9.5 4.25"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={config.wipeRipplesEnabled}
-          aria-label="Toggle wipe ripple feedback"
-          className={`switch ${config.wipeRipplesEnabled ? "on" : ""}`}
-          onClick={() =>
-            void applyConfig({
-              ...config,
-              wipeRipplesEnabled: !config.wipeRipplesEnabled,
-            })
-          }
-        />
+
+        <div className="win-card">
+          <div className="win-card-leading">
+            <RippleIcon className="win-card-icon" />
+            <div className="win-card-copy">
+              <span className="win-card-title">Wipe feedback</span>
+              <span className="win-card-desc">
+                Subtle anonymous ripples when blocked inputs occur
+              </span>
+            </div>
+          </div>
+          <div className="win-toggle-group">
+            <span className="win-toggle-state">{config.wipeRipplesEnabled ? "On" : "Off"}</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.wipeRipplesEnabled}
+              aria-label="Toggle wipe feedback ripples"
+              className="win-switch"
+              onClick={() =>
+                void applyConfig({
+                  ...config,
+                  wipeRipplesEnabled: !config.wipeRipplesEnabled,
+                })
+              }
+            />
+          </div>
+        </div>
       </section>
 
-      {error && <div className="error-banner">{error}</div>}
-      {isLocked && (
-        <div className="status-banner">
-          Cleaning Mode is active ({snapshot.swallowedCount} wipes blocked)
+      {error ? (
+        <div className="win-infobar error" role="alert">
+          <InfoIcon className="win-infobar-icon" />
+          <span>{error}</span>
         </div>
+      ) : (
+        <footer className="win-infobar">
+          <InfoIcon className="win-infobar-icon" />
+          <span>
+            Offline utility with zero keystroke logging. Windows reserves Ctrl+Alt+Del and Win+L at
+            the system level.
+          </span>
+        </footer>
       )}
-
-      <div className="cta-wrap">
-        <button
-          type="button"
-          className={`primary-btn ${isLocked ? "danger" : ""}`}
-          onClick={() => void handlePrimaryAction()}
-        >
-          {isLocked ? "Unlock Input Now" : "Start Cleaning Mode"}
-        </button>
-
-        <p className="footer-note">
-          100% offline, zero key logging. Note: Windows reserves Ctrl+Alt+Del and Win+L at the OS
-          level.
-        </p>
-      </div>
     </main>
   );
 }
