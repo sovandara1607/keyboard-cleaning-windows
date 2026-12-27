@@ -6,8 +6,8 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
-authors = ["CleanBoard Contributors"]
+authors = ["Sovandara Rith"]
 description = "Safe, offline Windows utility for temporarily locking keyboard, touchpad, and touchscreen input during cleaning."

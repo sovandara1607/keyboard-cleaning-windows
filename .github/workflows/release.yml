@@ -71,15 +71,29 @@ jobs:
       - name: Build Windows installers (MSI + NSIS + Portable EXE)
         run: pnpm tauri build
 
-      - name: Stage release assets
+      - name: Stage release assets & build Microsoft Store MSIX
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
+          $msixVer = "$ver.0"
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
           Copy-Item "target/release/cleanboard.exe" "release-assets/CleanBoard_${ver}_x64-portable.exe"
           Copy-Item "target/release/bundle/msi/*.msi" "release-assets/"
           Copy-Item "target/release/bundle/nsis/*-setup.exe" "release-assets/"
+
+          # Build Microsoft Store MSIX package (unsigned; Microsoft signs upon Store certification)
+          New-Item -ItemType Directory -Force -Path msix-staging | Out-Null
+          Copy-Item "target/release/cleanboard.exe" "msix-staging/cleanboard.exe"
+          Copy-Item -Recurse "msix/Assets" "msix-staging/Assets"
+          $manifest = (Get-Content -Raw "msix/AppxManifest.xml") -replace "__MSIX_VERSION__", $msixVer
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path "msix-staging") "AppxManifest.xml"), $manifest, [Text.UTF8Encoding]::new($false))
+
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makeappx) { throw "makeappx.exe not found on runner" }
+          & $makeappx pack /d "msix-staging" /p "release-assets/CleaningBoard_${msixVer}_x64.msix" /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx pack failed" }
 
       - name: Sign Windows binaries (PFX certificate via GitHub Secrets, optional)
         if: ${{ secrets.WINDOWS_CERT_BASE64 != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
@@ -126,7 +140,8 @@ jobs:
             Safe, 100% offline Windows utility for temporarily locking keyboard, mouse/touchpad, and touchscreen input while cleaning your device.
 
             ### Downloads
-            - **Installer (Recommended):** `CleanBoard_*_x64-setup.exe` (NSIS) or `CleanBoard_*_x64_en-US.msi` (MSI)
+            - **Microsoft Store Package:** `CleaningBoard_*_x64.msix` (for Microsoft Partner Center submission)
+            - **Installer (Recommended for direct download):** `CleanBoard_*_x64-setup.exe` (NSIS) or `CleanBoard_*_x64_en-US.msi` (MSI)
             - **Portable (No Install):** `CleanBoard_*_x64-portable.exe`
             - **Checksums:** `SHA256SUMS.txt`
 
