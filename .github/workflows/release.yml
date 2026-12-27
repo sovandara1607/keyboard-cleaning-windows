@@ -71,7 +71,7 @@ jobs:
       - name: Build Windows installers (MSI + NSIS + Portable EXE)
         run: pnpm tauri build
 
-      - name: Stage release assets and SHA256 checksums
+      - name: Stage release assets
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
@@ -81,6 +81,29 @@ jobs:
           Copy-Item "target/release/bundle/msi/*.msi" "release-assets/"
           Copy-Item "target/release/bundle/nsis/*-setup.exe" "release-assets/"
 
+      - name: Sign Windows binaries (PFX certificate via GitHub Secrets, optional)
+        if: ${{ secrets.WINDOWS_CERT_BASE64 != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+        shell: pwsh
+        env:
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $certPath = "$env:RUNNER_TEMP\codesign.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found on runner" }
+
+          Get-ChildItem "release-assets" -File | Where-Object { $_.Extension -in ".exe", ".msi" } | ForEach-Object {
+            & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.Name)" }
+            & $signtool verify /pa $_.FullName
+          }
+          Remove-Item $certPath -Force -ErrorAction SilentlyContinue
+
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
           $hashes = Get-ChildItem "release-assets" -File | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
             "$h  $($_.Name)"

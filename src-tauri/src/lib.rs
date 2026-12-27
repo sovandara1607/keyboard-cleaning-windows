@@ -35,13 +35,25 @@ fn emit_snapshot(app: &AppHandle, snapshot: &LockSnapshot) {
     let _ = app.emit(EVENT_STATE_UPDATE, snapshot);
 }
 
+fn update_tray_tooltip(app: &AppHandle, locked: bool) {
+    if let Some(tray) = app.tray_by_id("cleanboard-tray") {
+        let tip = if locked {
+            "CleanBoard — Cleaning Mode Active"
+        } else {
+            "CleanBoard — Ready (Ctrl+Alt+K)"
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
 fn close_overlays(app: &AppHandle, overlays_open: &AtomicBool) {
     overlays_open.store(false, Ordering::Release);
     for (label, win) in app.webview_windows() {
         if label.starts_with("overlay-") {
-            let _ = win.close();
+            let _ = win.destroy();
         }
     }
+    update_tray_tooltip(app, false);
 }
 
 fn open_overlays(
@@ -52,6 +64,7 @@ fn open_overlays(
 ) {
     close_overlays(app, overlays_open);
     overlays_open.store(true, Ordering::Release);
+    update_tray_tooltip(app, true);
 
     let primary_name = app
         .primary_monitor()
@@ -69,13 +82,16 @@ fn open_overlays(
         )
         .title("CleanBoard Cleaning Mode")
         .decorations(false)
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .fullscreen(true)
         .transparent(true)
+        .visible(false)
         .focused(true)
         .build()
         {
+            let _ = win.show();
             let _ = win.set_focus();
             focus_native_overlay(&win, controller);
         }
@@ -101,15 +117,18 @@ fn open_overlays(
         let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
             .title("CleanBoard Cleaning Mode")
             .decorations(false)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
             .transparent(true)
+            .visible(false)
             .focused(is_primary);
 
         if let Ok(win) = builder.build() {
             let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
             let _ = win.set_size(PhysicalSize::new(size.width, size.height));
+            let _ = win.show();
             if is_primary {
                 let _ = win.set_focus();
                 focus_native_overlay(&win, controller);
@@ -271,6 +290,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(app_state)
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -288,6 +310,20 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+            } else if window.label().starts_with("overlay-") {
+                // Safety net: if an overlay is closed externally while locked, restore input immediately.
+                if let WindowEvent::CloseRequested { .. } = event {
+                    let app = window.app_handle();
+                    let state = app.state::<AppState>();
+                    if state.overlays_open.load(Ordering::Acquire) {
+                        disengage_cleaning_mode(
+                            app,
+                            &state.controller,
+                            &state.overlays_open,
+                            UnlockReason::Shutdown,
+                        );
+                    }
                 }
             }
         })
@@ -350,6 +386,7 @@ pub fn run() {
                         "lock-kb" => {
                             let mut cfg = state.controller.config();
                             cfg.mode = LockMode::KeyboardOnly;
+                            state.persist_config(&cfg);
                             let _ = engage_cleaning_mode(
                                 app,
                                 &state.controller,
@@ -360,6 +397,7 @@ pub fn run() {
                         "lock-both" => {
                             let mut cfg = state.controller.config();
                             cfg.mode = LockMode::KeyboardAndPointer;
+                            state.persist_config(&cfg);
                             let _ = engage_cleaning_mode(
                                 app,
                                 &state.controller,
@@ -370,6 +408,7 @@ pub fn run() {
                         "lock-screen" => {
                             let mut cfg = state.controller.config();
                             cfg.mode = LockMode::ScreenClean;
+                            state.persist_config(&cfg);
                             let _ = engage_cleaning_mode(
                                 app,
                                 &state.controller,

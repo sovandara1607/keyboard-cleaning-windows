@@ -33,6 +33,22 @@ export function CleaningOverlay() {
 
   const [snapshot, setSnapshot] = useState<LockSnapshot>(DEFAULT_SNAPSHOT);
   const [dimHud, setDimHud] = useState(false);
+  const [autoDimmed, setAutoDimmed] = useState(false);
+
+  // In full Screen Clean mode (pointer locked), gently auto-dim the dialog after 2.5s
+  // so users can inspect the entire black display for dust; brighten immediately when holding Esc.
+  useEffect(() => {
+    if (snapshot.mode !== "screenClean" || !snapshot.dustCheck) {
+      setAutoDimmed(false);
+      return;
+    }
+    if (snapshot.unlockProgress > 0 || snapshot.phase === "arming") {
+      setAutoDimmed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setAutoDimmed(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, [snapshot.mode, snapshot.dustCheck, snapshot.unlockProgress, snapshot.phase]);
 
   useEffect(() => {
     let active = true;
@@ -81,10 +97,12 @@ export function CleaningOverlay() {
   const holdSecs = (snapshot.escHoldMs / 1000).toFixed(0);
   const progressPct = Math.round(snapshot.unlockProgress * 100);
 
+  const isDimmed = dimHud || autoDimmed;
+
   return (
     <div
       className={`overlay-scrim ${snapshot.dustCheck ? "dust-check" : ""} ${
-        dimHud ? "dim-hud" : ""
+        isDimmed ? "dim-hud" : ""
       }`}
     >
       <WipeRippleCanvas

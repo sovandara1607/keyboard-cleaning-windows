@@ -74,7 +74,13 @@ export function ControlPanel() {
 
     let unlisten: (() => void) | undefined;
     void onStateUpdate((snap) => {
-      if (active) setSnapshot(snap);
+      if (!active) return;
+      setSnapshot(snap);
+      setConfig((prev) =>
+        prev.mode === snap.mode && prev.wipeRipplesEnabled === snap.wipeRipplesEnabled
+          ? prev
+          : { ...prev, mode: snap.mode, wipeRipplesEnabled: snap.wipeRipplesEnabled }
+      );
     }).then((fn) => {
       unlisten = fn;
     });

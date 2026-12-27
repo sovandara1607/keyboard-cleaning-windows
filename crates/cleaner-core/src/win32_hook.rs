@@ -9,8 +9,9 @@
 //! - Arming grace period passes through `WM_KEYUP`/`WM_SYSKEYUP` so hotkey modifiers never stick.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -38,6 +39,7 @@ const WM_APP_SHUTDOWN: u32 = WM_APP + 3;
 /// All state touched by `LowLevelKeyboardProc` and `LowLevelMouseProc` is strictly lock-free atomics.
 struct HookAtomicState {
     active: AtomicBool,
+    session_id: AtomicU64,
     blocks_pointer: AtomicBool,
     arming_until_ms: AtomicU64,
     esc_hold_start_ms: AtomicU64,
@@ -54,6 +56,7 @@ impl HookAtomicState {
     const fn new() -> Self {
         Self {
             active: AtomicBool::new(false),
+            session_id: AtomicU64::new(0),
             blocks_pointer: AtomicBool::new(false),
             arming_until_ms: AtomicU64::new(0),
             esc_hold_start_ms: AtomicU64::new(0),
@@ -67,7 +70,9 @@ impl HookAtomicState {
         }
     }
 
-    fn reset_for_engage(&self, config: LockConfig, now_ms: u64) {
+    fn reset_for_engage(&self, session_id: u64, config: LockConfig, now_ms: u64) {
+        self.active.store(false, Ordering::Release);
+        self.session_id.store(session_id, Ordering::Release);
         self.blocks_pointer
             .store(config.mode.blocks_pointer(), Ordering::Release);
         self.arming_until_ms.store(
@@ -275,14 +280,19 @@ impl Drop for ActiveHooks {
     }
 }
 
+type EngageAckSlot = Arc<Mutex<Option<mpsc::SyncSender<Result<(), String>>>>>;
+
 pub struct Win32HookBackend {
     thread_id: u32,
+    engage_ack: EngageAckSlot,
     join_handle: Option<JoinHandle<()>>,
 }
 
 impl Win32HookBackend {
     pub fn new() -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<u32>(1);
+        let engage_ack: EngageAckSlot = Arc::new(Mutex::new(None));
+        let thread_ack = engage_ack.clone();
 
         let handle = thread::Builder::new()
             .name("cleanboard-win32-hook".to_string())
@@ -308,8 +318,14 @@ impl Win32HookBackend {
                     match msg.message {
                         WM_APP_ENGAGE => {
                             let mode = LockMode::from_u8(msg.wParam.0 as u8);
-                            if hooks.install(mode.blocks_pointer()).is_err() {
+                            let res = hooks.install(mode.blocks_pointer());
+                            if res.is_err() {
                                 HOOK_STATE.clear_active();
+                            }
+                            if let Ok(mut slot) = thread_ack.lock() {
+                                if let Some(ack) = slot.take() {
+                                    let _ = ack.send(res);
+                                }
                             }
                         }
                         WM_APP_DISENGAGE => {
@@ -338,24 +354,43 @@ impl Win32HookBackend {
 
         Ok(Self {
             thread_id,
+            engage_ack,
             join_handle: Some(handle),
         })
     }
 }
 
 impl InputHookBackend for Win32HookBackend {
-    fn engage(&self, config: LockConfig) -> Result<(), String> {
-        HOOK_STATE.reset_for_engage(config, monotonic_ms());
+    fn engage(&self, session_id: u64, config: LockConfig) -> Result<(), String> {
+        let (ack_tx, ack_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        if let Ok(mut slot) = self.engage_ack.lock() {
+            *slot = Some(ack_tx);
+        }
+
+        HOOK_STATE.reset_for_engage(session_id, config, monotonic_ms());
         unsafe {
-            PostThreadMessageW(
+            if let Err(e) = PostThreadMessageW(
                 self.thread_id,
                 WM_APP_ENGAGE,
                 WPARAM(config.mode.to_u8() as usize),
                 LPARAM(0),
-            )
-            .map_err(|e| format!("Failed to post engage message to hook thread: {e:?}"))?;
+            ) {
+                HOOK_STATE.clear_active();
+                return Err(format!("Failed to signal Win32 hook thread: {e:?}"));
+            }
         }
-        Ok(())
+
+        match ack_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => {
+                HOOK_STATE.clear_active();
+                Err(err)
+            }
+            Err(_) => {
+                HOOK_STATE.clear_active();
+                Err("Timed out waiting for Windows input hooks to install.".to_string())
+            }
+        }
     }
 
     fn disengage(&self) {
@@ -366,6 +401,7 @@ impl InputHookBackend for Win32HookBackend {
     }
 
     fn poll(&self) -> HookPollState {
+        let session_id = HOOK_STATE.session_id.load(Ordering::Acquire);
         let count = HOOK_STATE.swallowed_count.load(Ordering::Acquire);
         let zone = HOOK_STATE.last_wipe_zone.load(Ordering::Acquire);
         let reason_raw = HOOK_STATE.unlock_reason.load(Ordering::Acquire);
@@ -391,6 +427,7 @@ impl InputHookBackend for Win32HookBackend {
         };
 
         HookPollState {
+            session_id,
             swallowed_count: count,
             last_wipe: if count > 0 {
                 Some(WipePulse { seq: count, zone })

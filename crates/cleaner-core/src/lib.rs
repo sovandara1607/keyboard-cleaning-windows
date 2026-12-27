@@ -5,6 +5,7 @@ pub mod storage;
 #[cfg(windows)]
 pub mod win32_hook;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -16,6 +17,8 @@ use state::{LockConfig, LockPhase, LockSnapshot, LockStateMachine, UnlockReason}
 /// High-level thread-safe controller pairing the pure `LockStateMachine` with the platform hook backend.
 pub struct LockController {
     epoch: Instant,
+    next_session_id: AtomicU64,
+    active_session_id: AtomicU64,
     machine: Mutex<LockStateMachine>,
     backend: Arc<dyn InputHookBackend>,
 }
@@ -24,6 +27,8 @@ impl LockController {
     pub fn with_backend(config: LockConfig, backend: Arc<dyn InputHookBackend>) -> Self {
         Self {
             epoch: Instant::now(),
+            next_session_id: AtomicU64::new(1),
+            active_session_id: AtomicU64::new(0),
             machine: Mutex::new(LockStateMachine::new(config)),
             backend,
         }
@@ -57,13 +62,17 @@ impl LockController {
 
     pub fn start_lock(&self, config: LockConfig) -> Result<LockSnapshot, String> {
         let now = self.now_ms();
-        self.backend.engage(config)?;
+        let session_id = self.next_session_id.fetch_add(1, Ordering::AcqRel);
+        self.backend.engage(session_id, config)?;
+        self.active_session_id.store(session_id, Ordering::Release);
+
         let mut sm = self.machine.lock().expect("lock poisoned");
         sm.start_lock(config, now);
         Ok(sm.snapshot(now))
     }
 
     pub fn unlock(&self, reason: UnlockReason) -> LockSnapshot {
+        self.active_session_id.store(0, Ordering::Release);
         self.backend.disengage();
         let now = self.now_ms();
         let mut sm = self.machine.lock().expect("lock poisoned");
@@ -97,6 +106,7 @@ impl LockController {
         let mut sm = self.machine.lock().expect("lock poisoned");
         let decision = sm.handle_key_event(vk_code, scan_code, is_down, now);
         if matches!(decision, HookDecision::SwallowAndUnlock(_)) {
+            self.active_session_id.store(0, Ordering::Release);
             self.backend.disengage();
         }
         sm.snapshot(now)
@@ -107,19 +117,28 @@ impl LockController {
         let now = self.now_ms();
         let polled = self.backend.poll();
         let mut sm = self.machine.lock().expect("lock poisoned");
+        let current_session = self.active_session_id.load(Ordering::Acquire);
+        let poll_matches_session = current_session != 0 && polled.session_id == current_session;
 
         if sm.phase() != LockPhase::Idle {
-            if let Some(reason) = polled.unlock_requested {
-                self.backend.disengage();
-                sm.unlock(reason);
+            if poll_matches_session {
+                if let Some(reason) = polled.unlock_requested {
+                    self.active_session_id.store(0, Ordering::Release);
+                    self.backend.disengage();
+                    sm.unlock(reason);
+                } else if sm.tick(now).is_some() {
+                    // Failsafe timer expired: disengage OS hooks immediately!
+                    self.active_session_id.store(0, Ordering::Release);
+                    self.backend.disengage();
+                }
             } else if sm.tick(now).is_some() {
-                // Failsafe timer expired: disengage OS hooks immediately!
+                self.active_session_id.store(0, Ordering::Release);
                 self.backend.disengage();
             }
         }
 
         let mut snap = sm.snapshot(now);
-        if snap.phase != LockPhase::Idle {
+        if snap.phase != LockPhase::Idle && poll_matches_session {
             snap.swallowed_count = snap.swallowed_count.max(polled.swallowed_count);
             if polled.last_wipe.is_some() {
                 snap.last_wipe = polled.last_wipe;
@@ -172,5 +191,25 @@ mod tests {
         assert!(!mock.is_engaged());
         assert_eq!(snap3.phase, LockPhase::Idle);
         assert_eq!(snap3.last_unlock_reason, UnlockReason::MouseButton);
+    }
+
+    #[test]
+    fn backend_unlock_signal_disengages_and_returns_idle() {
+        let mock = Arc::new(MockHookBackend::new());
+        let controller = LockController::with_backend(LockConfig::default(), mock.clone());
+
+        controller
+            .start_lock(LockConfig {
+                mode: LockMode::KeyboardAndPointer,
+                arming_grace_ms: 0,
+                ..LockConfig::default()
+            })
+            .expect("engage succeeds");
+
+        mock.simulate_backend_unlock(UnlockReason::HoldEsc);
+        let snap = controller.tick();
+        assert_eq!(snap.phase, LockPhase::Idle);
+        assert_eq!(snap.last_unlock_reason, UnlockReason::HoldEsc);
+        assert!(!mock.is_engaged());
     }
 }
