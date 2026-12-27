@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default minimal capabilities for CleanBoard control panel and cleaning overlays",
+  "windows": ["main", "overlay-*"],
+  "permissions": [
+    "core:default",
+    "global-shortcut:default"
+  ]
+}

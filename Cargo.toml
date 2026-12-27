@@ -1,0 +1,13 @@
+[workspace]
+members = [
+    "crates/cleaner-core",
+    "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["CleanBoard Contributors"]
+description = "Safe, offline Windows utility for temporarily locking keyboard, touchpad, and touchscreen input during cleaning."
