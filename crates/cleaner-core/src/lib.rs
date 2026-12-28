@@ -61,21 +61,25 @@ impl LockController {
     }
 
     pub fn start_lock(&self, config: LockConfig) -> Result<LockSnapshot, String> {
-        let now = self.now_ms();
+        // Serialize backend changes and polling with the matching state transition.
+        let mut sm = self.machine.lock().expect("lock poisoned");
+        if sm.phase() != LockPhase::Idle {
+            return Err("Cleaning mode is already active.".into());
+        }
         let session_id = self.next_session_id.fetch_add(1, Ordering::AcqRel);
         self.backend.engage(session_id, config)?;
         self.active_session_id.store(session_id, Ordering::Release);
 
-        let mut sm = self.machine.lock().expect("lock poisoned");
+        let now = self.now_ms();
         sm.start_lock(config, now);
         Ok(sm.snapshot(now))
     }
 
     pub fn unlock(&self, reason: UnlockReason) -> LockSnapshot {
+        let mut sm = self.machine.lock().expect("lock poisoned");
         self.active_session_id.store(0, Ordering::Release);
         self.backend.disengage();
         let now = self.now_ms();
-        let mut sm = self.machine.lock().expect("lock poisoned");
         sm.unlock(reason);
         sm.snapshot(now)
     }
@@ -114,9 +118,9 @@ impl LockController {
 
     /// Poll hook atomics and advance timers. Called periodically (e.g. every 50ms) while active.
     pub fn tick(&self) -> LockSnapshot {
+        let mut sm = self.machine.lock().expect("lock poisoned");
         let now = self.now_ms();
         let polled = self.backend.poll();
-        let mut sm = self.machine.lock().expect("lock poisoned");
         let current_session = self.active_session_id.load(Ordering::Acquire);
         let poll_matches_session = current_session != 0 && polled.session_id == current_session;
 
@@ -211,5 +215,25 @@ mod tests {
         assert_eq!(snap.phase, LockPhase::Idle);
         assert_eq!(snap.last_unlock_reason, UnlockReason::HoldEsc);
         assert!(!mock.is_engaged());
+    }
+
+    #[test]
+    fn duplicate_start_and_config_changes_cannot_replace_active_hooks() {
+        let mock = Arc::new(MockHookBackend::new());
+        let cfg = LockConfig::default();
+        let controller = LockController::with_backend(cfg, mock.clone());
+        controller.start_lock(cfg).unwrap();
+        mock.simulate_wipe();
+        let other = LockConfig {
+            mode: LockMode::ScreenClean,
+            ..cfg
+        };
+        assert!(controller.start_lock(other).is_err());
+        assert_eq!(controller.update_config(other).mode, cfg.mode);
+        assert_eq!(controller.tick().swallowed_count, 1);
+        mock.simulate_backend_unlock(UnlockReason::UnlockChord);
+        assert_eq!(controller.tick().phase, LockPhase::Idle);
+        assert_eq!(controller.start_lock(other).unwrap().mode, other.mode);
+        assert!(mock.is_engaged());
     }
 }

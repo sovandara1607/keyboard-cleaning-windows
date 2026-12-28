@@ -176,6 +176,16 @@ pub fn is_alt_vk(vk: u32) -> bool {
     matches!(vk, VK_MENU | VK_LMENU | VK_RMENU)
 }
 
+/// Only release activation keys and modifiers already delivered to Windows.
+/// In particular, never forward F1-F24, media keys or Esc during arming.
+pub fn pass_activation_release(vk: u32, arming: bool, previously_down: bool) -> bool {
+    match vk {
+        0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 => arming || previously_down,
+        0x4B => arming, // Ctrl+Alt+K
+        _ => false,
+    }
+}
+
 /// Platform-independent state machine modeling CleanBoard's lock lifecycle.
 /// Uses monotonic millisecond timestamps (`now_ms`) so it is 100% deterministic in unit tests.
 #[derive(Debug, Clone)]
@@ -219,8 +229,8 @@ impl LockStateMachine {
     }
 
     pub fn update_config(&mut self, config: LockConfig) {
-        self.config = config;
         if self.phase == LockPhase::Idle {
+            self.config = config;
             self.dust_check = config.mode.is_dust_check();
         }
     }
@@ -319,7 +329,7 @@ impl LockStateMachine {
         }
 
         // During Arming, let KEYUP events pass through so activation hotkey modifiers never stick.
-        if self.phase == LockPhase::Arming && !is_down {
+        if !is_down && pass_activation_release(vk_code, now_ms < self.arming_until_ms, false) {
             if is_ctrl_vk(vk_code) {
                 self.ctrl_held = false;
             }
@@ -356,7 +366,11 @@ impl LockStateMachine {
             } else {
                 self.esc_hold_start_ms = None;
                 if self.phase == LockPhase::Unlocking {
-                    self.phase = LockPhase::Locked;
+                    self.phase = if now_ms < self.arming_until_ms {
+                        LockPhase::Arming
+                    } else {
+                        LockPhase::Locked
+                    };
                 }
                 return HookDecision::Swallow;
             }
@@ -400,7 +414,7 @@ impl LockStateMachine {
         };
 
         let remaining_secs = self.expires_at_ms.map(|exp| {
-            let rem_ms = exp.saturating_sub(now_ms);
+            let rem_ms = exp.saturating_sub(now_ms.max(self.arming_until_ms));
             rem_ms.div_ceil(1000)
         });
 
@@ -423,6 +437,57 @@ impl LockStateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn function_and_media_keys_never_pass_through_while_cleaning() {
+        for mode in [
+            LockMode::KeyboardOnly,
+            LockMode::KeyboardAndPointer,
+            LockMode::ScreenClean,
+        ] {
+            let mut sm = LockStateMachine::new(LockConfig::default());
+            sm.start_lock(
+                LockConfig {
+                    mode,
+                    ..LockConfig::default()
+                },
+                0,
+            );
+            for now in [20, 500] {
+                for vk in (0x70..=0x87).chain(0xAD..=0xB7) {
+                    for down in [true, true, false] {
+                        assert_eq!(sm.handle_key_event(vk, 0, down, now), HookDecision::Swallow);
+                    }
+                    assert!(!pass_activation_release(vk, true, true));
+                }
+            }
+            sm.unlock(UnlockReason::MouseButton);
+            assert_eq!(
+                sm.handle_key_event(0x70, 0, true, 600),
+                HookDecision::PassThrough
+            );
+        }
+        for vk in [0x10, VK_LCONTROL, VK_RMENU, 0x5B, 0x5C] {
+            assert!(pass_activation_release(vk, false, true));
+            assert!(!pass_activation_release(vk, false, false));
+        }
+    }
+
+    #[test]
+    fn quick_escape_during_arming_cancels_hold_and_preserves_grace() {
+        let mut sm = LockStateMachine::new(LockConfig::default());
+        sm.start_lock(LockConfig::default(), 0);
+        assert_eq!(sm.snapshot(0).remaining_secs, Some(120));
+        sm.handle_key_event(VK_ESCAPE, 1, true, 10);
+        assert_eq!(
+            sm.handle_key_event(VK_CONTROL, 0, false, 20),
+            HookDecision::PassThrough
+        );
+        sm.handle_key_event(VK_ESCAPE, 1, false, 30);
+        assert_eq!(sm.phase(), LockPhase::Arming);
+        assert_eq!(sm.tick(4000), None);
+        assert_eq!(sm.phase(), LockPhase::Locked);
+    }
 
     #[test]
     fn arming_passes_through_modifier_keyups_to_prevent_stuck_keys() {
@@ -492,7 +557,10 @@ mod tests {
         // Tick at 3000ms unlocks even without another key event.
         assert_eq!(sm.tick(13_500), Some(UnlockReason::HoldEsc));
         assert_eq!(sm.phase(), LockPhase::Idle);
-        assert_eq!(sm.snapshot(13_500).last_unlock_reason, UnlockReason::HoldEsc);
+        assert_eq!(
+            sm.snapshot(13_500).last_unlock_reason,
+            UnlockReason::HoldEsc
+        );
     }
 
     #[test]
@@ -527,8 +595,14 @@ mod tests {
             0,
         );
 
-        assert_eq!(sm.handle_key_event(VK_LCONTROL, 29, true, 10), HookDecision::Swallow);
-        assert_eq!(sm.handle_key_event(VK_LMENU, 56, true, 20), HookDecision::Swallow);
+        assert_eq!(
+            sm.handle_key_event(VK_LCONTROL, 29, true, 10),
+            HookDecision::Swallow
+        );
+        assert_eq!(
+            sm.handle_key_event(VK_LMENU, 56, true, 20),
+            HookDecision::Swallow
+        );
         assert_eq!(
             sm.handle_key_event(VK_U, 22, true, 30),
             HookDecision::SwallowAndUnlock(UnlockReason::UnlockChord)

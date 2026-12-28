@@ -3,6 +3,7 @@ import {
   getConfig,
   getSnapshot,
   onStateUpdate,
+  onLockError,
   startLock,
   unlock,
   updateConfig,
@@ -46,7 +47,7 @@ const MODE_OPTIONS: Array<{
   {
     id: "screenClean",
     title: "Screen clean (blackout)",
-    desc: "Block all input and black out displays to inspect dust and smudges.",
+    desc: "Block keyboard and pointer. Black out displays to inspect dust.",
     icon: <ScreenCleanIcon className="win-card-icon" />,
   },
 ];
@@ -62,6 +63,7 @@ const TIMER_OPTIONS: Array<{ label: string; value: string; secs: number | null }
 export function ControlPanel() {
   const [config, setConfig] = useState<LockConfig>(DEFAULT_CONFIG);
   const [snapshot, setSnapshot] = useState<LockSnapshot>(DEFAULT_SNAPSHOT);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -82,12 +84,19 @@ export function ControlPanel() {
           : { ...prev, mode: snap.mode, wipeRipplesEnabled: snap.wipeRipplesEnabled }
       );
     }).then((fn) => {
+      if (!active) return fn();
       unlisten = fn;
+    });
+    let stopErrors: (() => void) | undefined;
+    void onLockError(setError).then((fn) => {
+      if (!active) return fn();
+      stopErrors = fn;
     });
 
     return () => {
       active = false;
       unlisten?.();
+      stopErrors?.();
     };
   }, []);
 
@@ -105,11 +114,14 @@ export function ControlPanel() {
       setSnapshot(snap);
       return;
     }
+    setStarting(true);
     try {
       const snap = await startLock(config);
       setSnapshot(snap);
     } catch (err) {
       setError(String(err));
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -145,10 +157,11 @@ export function ControlPanel() {
         <button
           type="button"
           className={isLocked ? "win-btn" : "win-btn win-btn-accent"}
+          disabled={starting && !isLocked}
           onClick={() => void handlePrimaryAction()}
         >
           <LockIcon size={14} />
-          {isLocked ? "Unlock" : "Start cleaning"}
+          {isLocked ? "Unlock" : starting ? "Starting…" : "Start cleaning"}
         </button>
       </section>
 
@@ -161,6 +174,7 @@ export function ControlPanel() {
               <button
                 key={opt.id}
                 type="button"
+                disabled={starting || isLocked}
                 role="radio"
                 aria-checked={selected}
                 className="win-card win-radio-card"
@@ -195,6 +209,7 @@ export function ControlPanel() {
           </div>
           <div className="win-select-wrap">
             <select
+              disabled={starting || isLocked}
               id="auto-unlock-select"
               className="win-select"
               value={timerValue}
@@ -245,6 +260,7 @@ export function ControlPanel() {
             <span className="win-toggle-state">{config.wipeRipplesEnabled ? "On" : "Off"}</span>
             <button
               type="button"
+              disabled={starting || isLocked}
               role="switch"
               aria-checked={config.wipeRipplesEnabled}
               aria-label="Toggle wipe feedback ripples"
@@ -269,8 +285,7 @@ export function ControlPanel() {
         <footer className="win-infobar">
           <InfoIcon className="win-infobar-icon" />
           <span>
-            Offline utility with zero keystroke logging. Windows reserves Ctrl+Alt+Del and Win+L at
-            the system level.
+            F1–F24 are blocked. Hardware Fn controls, Ctrl+Alt+Del and Win+L may still work.
           </span>
         </footer>
       )}

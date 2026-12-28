@@ -21,15 +21,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
     SetForegroundWindow, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK,
-    KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
+    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
     WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
 use crate::backend::{HookPollState, InputHookBackend};
 use crate::state::{
-    anonymous_zone, is_alt_vk, is_ctrl_vk, LockConfig, LockMode, UnlockReason, WipePulse,
-    VK_CONTROL, VK_ESCAPE, VK_MENU, VK_U,
+    anonymous_zone, is_alt_vk, is_ctrl_vk, pass_activation_release, LockConfig, LockMode,
+    UnlockReason, WipePulse, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_U,
 };
 
 const WM_APP_ENGAGE: u32 = WM_APP + 1;
@@ -49,7 +49,6 @@ struct HookAtomicState {
     unlock_reason: AtomicU8,
     swallowed_count: AtomicU64,
     last_wipe_zone: AtomicU8,
-    hook_thread_id: AtomicU32,
 }
 
 impl HookAtomicState {
@@ -66,7 +65,6 @@ impl HookAtomicState {
             unlock_reason: AtomicU8::new(0),
             swallowed_count: AtomicU64::new(0),
             last_wipe_zone: AtomicU8::new(0),
-            hook_thread_id: AtomicU32::new(0),
         }
     }
 
@@ -87,7 +85,6 @@ impl HookAtomicState {
         self.unlock_reason.store(0, Ordering::Release);
         self.swallowed_count.store(0, Ordering::Release);
         self.last_wipe_zone.store(0, Ordering::Release);
-        self.active.store(true, Ordering::Release);
     }
 
     fn clear_active(&self) {
@@ -100,12 +97,6 @@ impl HookAtomicState {
     fn request_unlock(&self, reason: UnlockReason) {
         self.unlock_reason.store(reason.to_u8(), Ordering::Release);
         self.clear_active();
-        let tid = self.hook_thread_id.load(Ordering::Acquire);
-        if tid != 0 {
-            unsafe {
-                let _ = PostThreadMessageW(tid, WM_APP_DISENGAGE, WPARAM(0), LPARAM(0));
-            }
-        }
     }
 }
 
@@ -139,7 +130,15 @@ unsafe extern "system" fn low_level_keyboard_proc(
     let now_ms = monotonic_ms();
 
     // Prevent stuck activation hotkey modifiers: pass through KEYUP during arming grace window.
-    if is_up && now_ms < HOOK_STATE.arming_until_ms.load(Ordering::Acquire) {
+    // Windows updates async key state AFTER this callback. A previously delivered
+    // modifier down still needs its matching up, even after a slow hotkey release.
+    if is_up
+        && pass_activation_release(
+            vk,
+            now_ms < HOOK_STATE.arming_until_ms.load(Ordering::Acquire),
+            GetAsyncKeyState(vk as i32) < 0,
+        )
+    {
         if is_ctrl_vk(vk) {
             HOOK_STATE.ctrl_down.store(false, Ordering::Release);
         } else if is_alt_vk(vk) {
@@ -171,7 +170,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
         if is_down {
             let existing = HOOK_STATE.esc_hold_start_ms.load(Ordering::Acquire);
             let start = if existing == 0 {
-                HOOK_STATE.esc_hold_start_ms.store(now_ms, Ordering::Release);
+                HOOK_STATE
+                    .esc_hold_start_ms
+                    .store(now_ms, Ordering::Release);
                 now_ms
             } else {
                 existing
@@ -256,8 +257,9 @@ impl ActiveHooks {
         self.unhook_all();
         unsafe {
             let h_instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
-            let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), h_instance, 0)
-                .map_err(|e| format!("Failed to install WH_KEYBOARD_LL: {e:?}"))?;
+            let kb =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), h_instance, 0)
+                    .map_err(|e| format!("Failed to install WH_KEYBOARD_LL: {e:?}"))?;
             self.kb = Some(kb);
 
             if block_pointer {
@@ -280,7 +282,8 @@ impl Drop for ActiveHooks {
     }
 }
 
-type EngageAckSlot = Arc<Mutex<Option<mpsc::SyncSender<Result<(), String>>>>>;
+type EngageAck = mpsc::SyncSender<Result<(), String>>;
+type EngageAckSlot = Arc<Mutex<Option<(usize, EngageAck)>>>;
 
 pub struct Win32HookBackend {
     thread_id: u32,
@@ -298,7 +301,6 @@ impl Win32HookBackend {
             .name("cleanboard-win32-hook".to_string())
             .spawn(move || {
                 let tid = unsafe { GetCurrentThreadId() };
-                HOOK_STATE.hook_thread_id.store(tid, Ordering::Release);
 
                 // Force Windows to create this thread's message queue before signaling ready.
                 let mut msg = MSG::default();
@@ -319,19 +321,21 @@ impl Win32HookBackend {
                         WM_APP_ENGAGE => {
                             let mode = LockMode::from_u8(msg.wParam.0 as u8);
                             let res = hooks.install(mode.blocks_pointer());
-                            if res.is_err() {
-                                HOOK_STATE.clear_active();
-                            }
-                            if let Ok(mut slot) = thread_ack.lock() {
-                                if let Some(ack) = slot.take() {
-                                    let _ = ack.send(res);
+                            // A delayed install must never acknowledge a newer request.
+                            let mut slot = thread_ack.lock().expect("ack poisoned");
+                            if slot
+                                .as_ref()
+                                .is_some_and(|(id, _)| *id == msg.lParam.0 as usize)
+                            {
+                                let (_, ack) = slot.take().unwrap();
+                                if ack.send(res).is_ok() {
+                                    continue;
                                 }
                             }
-                        }
-                        WM_APP_DISENGAGE => {
-                            HOOK_STATE.clear_active();
                             hooks.unhook_all();
                         }
+                        // The caller already disabled callbacks. Do not clear a newer session.
+                        WM_APP_DISENGAGE => hooks.unhook_all(),
                         WM_APP_SHUTDOWN => {
                             HOOK_STATE.clear_active();
                             hooks.unhook_all();
@@ -344,7 +348,7 @@ impl Win32HookBackend {
                     }
                 }
 
-                HOOK_STATE.hook_thread_id.store(0, Ordering::Release);
+                HOOK_STATE.request_unlock(UnlockReason::Shutdown);
             })
             .map_err(|e| format!("Failed to spawn Win32 hook thread: {e}"))?;
 
@@ -364,7 +368,7 @@ impl InputHookBackend for Win32HookBackend {
     fn engage(&self, session_id: u64, config: LockConfig) -> Result<(), String> {
         let (ack_tx, ack_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         if let Ok(mut slot) = self.engage_ack.lock() {
-            *slot = Some(ack_tx);
+            *slot = Some((session_id as usize, ack_tx));
         }
 
         HOOK_STATE.reset_for_engage(session_id, config, monotonic_ms());
@@ -373,7 +377,7 @@ impl InputHookBackend for Win32HookBackend {
                 self.thread_id,
                 WM_APP_ENGAGE,
                 WPARAM(config.mode.to_u8() as usize),
-                LPARAM(0),
+                LPARAM(session_id as isize),
             ) {
                 HOOK_STATE.clear_active();
                 return Err(format!("Failed to signal Win32 hook thread: {e:?}"));
@@ -381,13 +385,16 @@ impl InputHookBackend for Win32HookBackend {
         }
 
         match ack_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(())) => {
+                HOOK_STATE.active.store(true, Ordering::Release);
+                Ok(())
+            }
             Ok(Err(err)) => {
                 HOOK_STATE.clear_active();
                 Err(err)
             }
             Err(_) => {
-                HOOK_STATE.clear_active();
+                self.disengage();
                 Err("Timed out waiting for Windows input hooks to install.".to_string())
             }
         }
@@ -406,7 +413,10 @@ impl InputHookBackend for Win32HookBackend {
         let zone = HOOK_STATE.last_wipe_zone.load(Ordering::Acquire);
         let reason_raw = HOOK_STATE.unlock_reason.load(Ordering::Acquire);
         let esc_start = HOOK_STATE.esc_hold_start_ms.load(Ordering::Acquire);
-        let esc_dur = HOOK_STATE.esc_hold_duration_ms.load(Ordering::Acquire).max(1);
+        let esc_dur = HOOK_STATE
+            .esc_hold_duration_ms
+            .load(Ordering::Acquire)
+            .max(1);
 
         let (esc_held, esc_progress, hold_completed) = if esc_start != 0 {
             let elapsed = monotonic_ms().saturating_sub(esc_start);
@@ -458,5 +468,35 @@ impl Drop for Win32HookBackend {
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_hook_swallows_function_keys_and_cancels_short_escape() {
+        HOOK_STATE.reset_for_engage(1, LockConfig::default(), monotonic_ms());
+        HOOK_STATE.active.store(true, Ordering::Release);
+        let send = |vk, msg| {
+            let key = KBDLLHOOKSTRUCT {
+                vkCode: vk,
+                ..Default::default()
+            };
+            let result = unsafe {
+                low_level_keyboard_proc(0, WPARAM(msg as usize), LPARAM(&key as *const _ as isize))
+            };
+            assert_eq!(result.0, 1);
+        };
+        for vk in (0x70..=0x87).chain(0xAD..=0xB7) {
+            for msg in [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP] {
+                send(vk, msg);
+            }
+        }
+        send(VK_ESCAPE, WM_KEYDOWN);
+        send(VK_ESCAPE, WM_KEYUP);
+        assert_eq!(HOOK_STATE.esc_hold_start_ms.load(Ordering::Acquire), 0);
+        HOOK_STATE.clear_active();
     }
 }

@@ -1,6 +1,6 @@
 # CleanBoard
 
-A lightweight, 100% offline Windows 10/11 utility for safely locking keyboard, mouse/touchpad, and touchscreen input while cleaning your device.
+A lightweight, 100% offline Windows 10/11 utility for safely locking keyboard and mouse/touchpad input and covering touchscreens while cleaning your device.
 
 ## Download for Windows (x64)
 
@@ -16,8 +16,8 @@ Download the latest installer (`.exe` / `.msi`) or portable executable directly 
 
 - **Selective Lock Modes:**
   - **Keyboard Only** — locks all typing while keeping your mouse free to click **Unlock**.
-  - **Keyboard + Mouse / Touchpad** — full laptop wipe mode; unlocks by **holding `Esc` for 3 seconds** (with live progress ring) or pressing `Ctrl + Alt + U`.
-  - **Screen Clean (Dust Check)** — locks all input and turns every display matte black so dust and smudges are easy to see.
+  - **Keyboard + Mouse / Touchpad** — full laptop wipe mode; unlocks by **holding `Esc` for 3 seconds** (with live progress bar) or pressing `Ctrl + Alt + U`.
+  - **Screen Clean (Dust Check)** — blocks keyboard and pointer input and turns every display black so dust and smudges are easy to see.
 - **Safety Failsafes:**
   - User-mode Win32 low-level hooks (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) on a dedicated message-pump thread — zero kernel drivers, and Windows automatically restores input if the app exits or crashes.
   - Configurable **Auto-Unlock Timer** (`30s / 1m / 2m / 5m / Off`) with `+30s` extension.
@@ -26,6 +26,17 @@ Download the latest installer (`.exe` / `.msi`) or portable executable directly 
 - **Persistent Settings:** Automatically saves your last mode, timer, and ripple preference offline in your OS app config directory (`settings.json`).
 
 ---
+
+## Windows input checks
+
+Start with a 30-second timer. Wait until the overlay says **locked** before wiping.
+
+1. In each mode, tap and hold F1, F5, F11, Alt+F4 and the volume keys. Ordinary Windows keyboard events (F1 through F24 and media keys) should not open help, refresh, close the overlay or change volume. Test the laptop's Fn row both with and without Fn Lock.
+2. Tap Esc briefly during arming. The lock should remain active. Hold Esc for three seconds to unlock, then verify the function keys work normally.
+3. Start again with Ctrl+Alt+K. Release the modifiers slowly. Unlock with Ctrl+Alt+U, then verify normal typing and shortcuts. Repeat with the timer and the keyboard-only Unlock button.
+4. On mixed-DPI displays, check each screen is covered, controls appear only on the primary display, and unlocking clears every display.
+
+Firmware, ACPI and vendor utilities can handle Fn actions such as brightness or keyboard backlight without sending a keyboard event. CleanBoard cannot suppress those actions or Windows secure shortcuts. Touchscreen coverage is an overlay, not a system-wide touch disable.
 
 ## Quick Start
 

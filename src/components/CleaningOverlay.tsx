@@ -3,6 +3,7 @@ import {
   extendTimer,
   getSnapshot,
   onStateUpdate,
+  overlayReady,
   simulateKeyEvent,
   toggleDustCheck,
   unlock,
@@ -52,15 +53,16 @@ export function CleaningOverlay() {
 
   useEffect(() => {
     let active = true;
-    void getSnapshot().then((snap) => {
-      if (active) setSnapshot(snap);
-    });
-
     let unlisten: (() => void) | undefined;
     void onStateUpdate((snap) => {
       if (active) setSnapshot(snap);
-    }).then((fn) => {
+    }).then(async (fn) => {
+      if (!active) return fn();
       unlisten = fn;
+      const snap = await getSnapshot();
+      if (!active) return;
+      setSnapshot(snap);
+      await overlayReady();
     });
 
     return () => {
@@ -72,10 +74,11 @@ export function CleaningOverlay() {
   // On non-Windows (macOS dev preview), forward overlay keystrokes to the Rust state machine
   // so Hold-Esc (3s), Ctrl+Alt+U, and Wipe Ripples can be tested interactively without Win32 hooks.
   useEffect(() => {
-    if (!isPrimary || snapshot.isWindows) return;
+    if (snapshot.phase === "idle") return;
 
     const handleKey = (isDown: boolean) => (e: KeyboardEvent) => {
       e.preventDefault();
+      if (snapshot.isWindows || !isPrimary) return;
       const vk = mapBrowserKeyToVk(e);
       const scanSeed =
         e.code.split("").reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7) >>> 0;
@@ -90,7 +93,7 @@ export function CleaningOverlay() {
       window.removeEventListener("keydown", onDown);
       window.removeEventListener("keyup", onUp);
     };
-  }, [isPrimary, snapshot.isWindows]);
+  }, [isPrimary, snapshot.isWindows, snapshot.phase]);
 
   const blocksPointer =
     snapshot.mode === "keyboardAndPointer" || snapshot.mode === "screenClean";
@@ -99,10 +102,13 @@ export function CleaningOverlay() {
 
   const isDimmed = dimHud || autoDimmed;
 
+  if (snapshot.phase === "idle") return null;
+
   return (
     <div
+      onContextMenu={(event) => event.preventDefault()}
       className={`overlay-scrim ${snapshot.dustCheck ? "dust-check" : ""} ${
-        isDimmed ? "dim-hud" : ""
+        isDimmed ? (blocksPointer ? "dim-hud auto-dim" : "dim-hud") : ""
       }`}
     >
       <WipeRippleCanvas
@@ -112,7 +118,7 @@ export function CleaningOverlay() {
       />
 
       {!isPrimary ? (
-        <div className="win-secondary-banner">
+        <div hidden={snapshot.dustCheck} className="win-secondary-banner">
           Cleaning mode active — controls on primary display
         </div>
       ) : (
@@ -187,7 +193,7 @@ export function CleaningOverlay() {
               <button
                 type="button"
                 className="win-btn"
-                onClick={() => void toggleDustCheck(!snapshot.dustCheck)}
+                onClick={() => { setDimHud(false); void toggleDustCheck(!snapshot.dustCheck); }}
               >
                 {snapshot.dustCheck ? "Exit blackout" : "Blackout screen"}
               </button>

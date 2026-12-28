@@ -142,3 +142,12 @@ export async function onStateUpdate(
     handler(event.payload);
   });
 }
+
+export async function overlayReady(): Promise<void> {
+  if (isTauriRuntime()) await invoke("overlay_ready");
+}
+
+export async function onLockError(handler: (error: string) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("cleanboard://error", (event) => handler(event.payload));
+}
